@@ -43,17 +43,22 @@ const invalidSearchInput = commandInputError('search');
 
 const buildSearchJsonPayload = (params: {
   searchResponse: ToolSearchResponse;
+  visibleSlugs: ReadonlySet<string> | undefined;
   cacheScope: { orgId?: string; consumerUserId?: string };
   projectScope: { orgId: string; projectId: string };
   nextSteps: Array<{ action: string; command: string }>;
 }) =>
   Effect.gen(function* () {
     const cacheDir = yield* setupCacheDir;
-    const primaryToolSlugs = Array.from(
-      new Set(params.searchResponse.results.flatMap(result => result.primary_tool_slugs))
+    const primaryToolSlugs = new Set(
+      params.searchResponse.results.flatMap(result => result.primary_tool_slugs)
+    );
+    // Human output warms the cache only for primary tools shown in at least one query.
+    const slugsToCache = Array.from(primaryToolSlugs).filter(
+      slug => !params.visibleSlugs || params.visibleSlugs.has(slug)
     );
     const primaryToolSchemaPaths = Object.fromEntries(
-      yield* Effect.forEach(primaryToolSlugs, slug =>
+      yield* Effect.forEach(slugsToCache, slug =>
         Effect.gen(function* () {
           const searchSchema = params.searchResponse.tool_schemas[slug];
           const definition =
@@ -124,6 +129,17 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
             .map(s => s.trim().toLowerCase())
             .filter(Boolean)
         : undefined;
+    const toolkitSet = toolkitList && toolkitList.length > 0 ? new Set(toolkitList) : undefined;
+    const selectResults = (response: ToolSearchResponse) =>
+      response.results.map(result => ({
+        result,
+        tools: collectToolsForResult({
+          result,
+          toolSchemas: response.tool_schemas,
+          toolkitSet,
+          limit: clampedLimit,
+        }),
+      }));
     const runSearchRequest = Effect.gen(function* () {
       const { userId: resolvedUserId, project: resolvedProject } = yield* actingUser();
       const clientSingleton = yield* ComposioClientSingleton;
@@ -161,8 +177,17 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
           Effect.flatMap(decode(ToolSearchResponse, { operation: 'toolRouter.session.search' })),
           failedWith(ToolsSearchRequestError, 'Failed to search tools.')
         );
+      const selected = selectResults(searchResponse);
+      const visibleSlugs = emitHuman
+        ? new Set(selected.flatMap(({ tools }) => tools.map(tool => tool.slug)))
+        : undefined;
       const customToolSlugsMissingSchemas = Object.entries(searchResponse.tool_schemas)
-        .filter(([slug, schema]) => isRemoteCustomToolSlug(slug) && !schema.input_schema)
+        .filter(
+          ([slug, schema]) =>
+            isRemoteCustomToolSlug(slug) &&
+            !schema.input_schema &&
+            (!visibleSlugs || visibleSlugs.has(slug))
+        )
         .map(([slug]) => slug);
       const hydratedSearchResponse =
         customToolSlugsMissingSchemas.length === 0
@@ -212,6 +237,12 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
 
       return {
         searchResponse: hydratedSearchResponse,
+        // Hydrated schemas supply the arguments in the example command.
+        resultsWithTools:
+          hydratedSearchResponse === searchResponse
+            ? selected
+            : selectResults(hydratedSearchResponse),
+        visibleSlugs,
         projectScope: {
           orgId: resolvedProject.orgId,
           projectId: resolvedProject.projectId,
@@ -234,17 +265,7 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
           runSearchRequest
         )
       : yield* runSearchRequest;
-    const searchResponse = searchResult.searchResponse;
-    const toolkitSet = toolkitList && toolkitList.length > 0 ? new Set(toolkitList) : undefined;
-    const resultsWithTools = searchResponse.results.map(result => ({
-      result,
-      tools: collectToolsForResult({
-        result,
-        toolSchemas: searchResponse.tool_schemas,
-        toolkitSet,
-        limit: clampedLimit,
-      }),
-    }));
+    const { searchResponse, resultsWithTools } = searchResult;
     const totalToolCount = resultsWithTools.reduce((sum, item) => sum + item.tools.length, 0);
 
     if (totalToolCount === 0) {
@@ -289,6 +310,7 @@ export const runToolsSearch = (params: ToolsSearchParams) =>
     });
     const outputForJq = yield* buildSearchJsonPayload({
       searchResponse,
+      visibleSlugs: searchResult.visibleSlugs,
       cacheScope: {
         orgId: searchResult.historyScope?.orgId,
         consumerUserId: searchResult.historyScope?.consumerUserId,

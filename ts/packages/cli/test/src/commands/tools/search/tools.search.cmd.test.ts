@@ -154,6 +154,7 @@ describe('CLI: composio search', () => {
   });
 
   let schemaRequestSlugs: unknown;
+  const hiddenSlug = 'CUSTOM_DEEPWIKI_SEARCH';
 
   layer(
     TestLive({
@@ -168,11 +169,17 @@ describe('CLI: composio search', () => {
                 index: 1,
                 use_case: params.queries[0]?.use_case ?? '',
                 primary_tool_slugs: [customSlug],
-                related_tool_slugs: [],
+                related_tool_slugs: [hiddenSlug],
                 toolkits: ['CUSTOM_DEEPWIKI'],
               },
             ],
             tool_schemas: {
+              [hiddenSlug]: {
+                tool_slug: hiddenSlug,
+                toolkit: 'CUSTOM_DEEPWIKI',
+                description: 'Search wiki contents',
+                hasFullSchema: false,
+              },
               [customSlug]: {
                 tool_slug: customSlug,
                 toolkit: 'CUSTOM_DEEPWIKI',
@@ -232,8 +239,19 @@ describe('CLI: composio search', () => {
           const output = (yield* MockConsole.getLines({ stripAnsi: true })).join('\n');
 
           expect(output).toContain(customSlug);
-          expect(schemaRequestSlugs).toEqual([customSlug]);
+          expect(schemaRequestSlugs).toEqual([hiddenSlug, customSlug]);
           expect(output).toContain(`~/.composio/tool_definitions/${customSlug}.json`);
+        })
+      );
+
+      it.effect('hydrates only the visible custom tool in human mode', () =>
+        Effect.gen(function* () {
+          yield* cli(['search', 'read wiki contents', '--human', '--limit', '1']);
+          const output = (yield* MockConsole.getLines({ stripAnsi: true })).join('\n');
+
+          expect(schemaRequestSlugs).toEqual([customSlug]);
+          expect(output).toContain(`composio execute "${customSlug}"`);
+          expect(output).toContain('"repo":""');
         })
       );
     }

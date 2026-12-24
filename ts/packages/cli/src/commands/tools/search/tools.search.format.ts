@@ -21,7 +21,9 @@ export const stripSearchResultMetadata = <T extends Readonly<Record<string, unkn
 export const TOOL_SCHEMA_PATH_FORMAT = '~/.composio/tool_definitions/<TOOL_SLUG>.json';
 
 export const toHomeRelativePath = (cacheDir: string, absolutePath: string) =>
-  absolutePath.startsWith(cacheDir) ? absolutePath.replace(cacheDir, '~/.composio') : absolutePath;
+  absolutePath.startsWith(cacheDir)
+    ? absolutePath.replace(cacheDir, '~/.composio').replaceAll('\\', '/')
+    : absolutePath;
 
 export const collectToolsForResult = (params: {
   result: {

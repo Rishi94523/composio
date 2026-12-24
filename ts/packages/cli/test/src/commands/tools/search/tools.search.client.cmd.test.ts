@@ -1,6 +1,7 @@
 import { describe, expect, layer } from '@voila.dev/effect-bun-test';
 import { ConfigProvider, Effect } from 'effect';
 import { extractErrorDetails } from 'src/effect-errors/logic/errors/extract-error-details';
+import { getCachedToolInputDefinition } from 'src/services/tool-input-validation';
 import { cli, MockConsole, TestLive } from 'test/__utils__';
 import { exitCodeOf } from 'test/__utils__/exit-code';
 import { redirectedTerminalUI } from 'test/__utils__/services/redirected-terminal-ui';
@@ -102,6 +103,107 @@ const searchingOver = (respond: () => Response) =>
   );
 
 describe('CLI: composio search over the API client', () => {
+  layer(testLayer)('[Given] a search with an unavailable primary tool', it => {
+    it.effect('[Then] human search skips a tool beyond the limit', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              {
+                ...searchResponse.results[0],
+                primary_tool_slugs: ['GMAIL_SEND_EMAIL', 'GMAIL_UNAVAILABLE'],
+              },
+            ],
+            tool_schemas: {
+              ...searchResponse.tool_schemas,
+              GMAIL_UNAVAILABLE: {
+                ...searchResponse.tool_schemas.GMAIL_SEND_EMAIL,
+                tool_slug: 'GMAIL_UNAVAILABLE',
+              },
+            },
+          })
+        );
+        const human = redirectedTerminalUI({ decoratedStderr: true });
+
+        yield* cli(['search', 'send an email', '--human', '--limit', '1']).pipe(
+          Effect.provide([stub.layer, human.layer])
+        );
+
+        expect(human.stderr()).toContain('Send an email');
+        expect(human.stderr()).toContain('composio execute "GMAIL_SEND_EMAIL"');
+        expect(human.stderr()).not.toContain('GMAIL_UNAVAILABLE');
+        expect(yield* getCachedToolInputDefinition('GMAIL_SEND_EMAIL')).not.toBeNull();
+      })
+    );
+
+    it.effect('[Then] the limit applies per query after toolkit filtering', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              searchResponse.results[0],
+              {
+                use_case: 'create a draft',
+                primary_tool_slugs: ['SLACK_UNAVAILABLE', 'GMAIL_CREATE_EMAIL_DRAFT'],
+                related_tool_slugs: [],
+              },
+            ],
+            tool_schemas: {
+              ...searchResponse.tool_schemas,
+              SLACK_UNAVAILABLE: { toolkit: 'slack', tool_slug: 'SLACK_UNAVAILABLE' },
+            },
+          })
+        );
+        const human = redirectedTerminalUI({ decoratedStderr: true });
+        yield* cli([
+          'search',
+          'send an email',
+          'create a draft',
+          '--human',
+          '--toolkits',
+          'gmail',
+          '--limit',
+          '1',
+        ]).pipe(Effect.provide([stub.layer, human.layer]));
+
+        expect(human.stderr()).toContain('GMAIL_SEND_EMAIL');
+        expect(human.stderr()).toContain('GMAIL_CREATE_EMAIL_DRAFT');
+        expect(human.stderr()).not.toContain('SLACK_UNAVAILABLE');
+        expect(yield* getCachedToolInputDefinition('GMAIL_CREATE_EMAIL_DRAFT')).not.toBeNull();
+      })
+    );
+  });
+
+  layer(testLayer)('[Given] two primary tools and a limit of one', it => {
+    it.effect('[Then] JSON includes both primary schema paths', () =>
+      Effect.gen(function* () {
+        const stub = searchingOver(() =>
+          Response.json({
+            ...searchResponse,
+            results: [
+              {
+                ...searchResponse.results[0],
+                primary_tool_slugs: ['GMAIL_SEND_EMAIL', 'GMAIL_CREATE_EMAIL_DRAFT'],
+                related_tool_slugs: [],
+              },
+            ],
+          })
+        );
+
+        yield* cli(['search', 'send an email', '--limit', '1']).pipe(Effect.provide(stub.layer));
+        const lines = yield* MockConsole.getLines({ stripAnsi: true });
+        const payload = JSON.parse(String(lines.at(-1)));
+
+        expect(Object.keys(payload.tool_schemas.primary)).toEqual([
+          'GMAIL_SEND_EMAIL',
+          'GMAIL_CREATE_EMAIL_DRAFT',
+        ]);
+      })
+    );
+  });
+
   layer(testLayer)('[Given] a search response', it => {
     it.effect('[Then] the JSON payload lists the tools, their schemas and the next steps', () =>
       Effect.gen(function* () {
